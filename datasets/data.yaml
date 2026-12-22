@@ -1,0 +1,9 @@
+path: ./dataset
+train: images/train
+val: images/val
+
+kpt_shape: [5, 3]  # [num_keypoints, dims]
+
+names:
+  0: dart
+  1: board

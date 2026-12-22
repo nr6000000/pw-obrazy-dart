@@ -1,17 +1,13 @@
 import glob
-import math
 import random
-from pathlib import Path
 from typing import Any
 
 import cv2
-import numpy as np
 from matplotlib import pyplot as plt
-from PIL import Image
 from ultralytics import YOLO
-from ultralytics.utils.plotting import Annotator, colors
+from ultralytics.utils.plotting import Annotator
 
-from dart_annotator.geometry import (
+from common.geometry import (
     CALIBRATION_TARGETS,
     classify_board_mm,
     compute_homographies,
@@ -19,16 +15,6 @@ from dart_annotator.geometry import (
     render_schematic,
     schematic_xy_to_board_mm,
 )
-
-custom_rgb = np.array([
-    [255, 0, 0],
-    [0, 255, 0],
-    [0, 255, 0],
-    [0, 255, 0],
-    [0, 255, 0],
-], dtype=np.uint8)
-
-colors.pose_palette = np.tile(custom_rgb, (5, 1))
 
 # Load a pose model and run inference
 model = YOLO("best.pt")
@@ -89,11 +75,6 @@ for i, result in enumerate(results):
     result_img = result.orig_img.copy()
     annotator = Annotator(result_img)
 
-    # Override colors (in BGR format)
-    # Example: all 17 keypoints in bright cyan, all 19 limbs in magenta
-    # annotator.kpt_color = 
-    # annotator.limb_color = np.array([[255, 0, 255]] * 19, dtype=np.uint8)
-
     if result.keypoints is not None:
         for cls_id, kpts in zip(cls_ids, result.keypoints.data):
             class_name = result.names[cls_id]
@@ -107,7 +88,6 @@ for i, result in enumerate(results):
             annotator.kpts(kpts, result.orig_shape, radius=15, 
                            kpt_color=kpt_color, kpt_line=False)
 
-    # result_img = result.plot(kpt_radius=15, boxes=False)
     result_img = result_img[..., ::-1] # convert BGR to RGB
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 7))

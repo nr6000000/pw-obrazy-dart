@@ -8,3 +8,13 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Pytorch models
+*.pt
+
+datasets/*
+!datasets/data.yaml
+runs/*
+
+annotations/*
+annotations.json
