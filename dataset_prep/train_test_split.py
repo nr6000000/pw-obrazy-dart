@@ -9,6 +9,7 @@ import shutil
 
 def main(in_dirs, out_dir):
     out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
 
     os.mkdir(out_path / 'images')
 

@@ -13,12 +13,15 @@ import numpy as np
 from dart_annotator.app import DartAnnotatorApp, discover_images
 from dart_annotator.geometry import (
     CALIBRATION_TARGETS,
+    RADII_MM,
     SCHEMATIC_CENTER_PX,
     SCHEMATIC_PX_PER_MM,
     SCHEMATIC_SIZE_PX,
     classify_board_mm,
     compute_homographies,
+    project_image_to_schematic,
     project_point,
+    project_schematic_to_image,
     render_schematic,
 )
 from dart_annotator.storage import load_annotations
@@ -287,6 +290,129 @@ class TestDartAnnotator(unittest.TestCase):
                 reloaded[app.current_key].h_image_to_schematic,
                 ann.h_image_to_schematic,
             )
+
+    def test_ellipse_offsets_round_trip_projection(self) -> None:
+        sch_pts = [t.schematic_xy() for t in CALIBRATION_TARGETS]
+        true_h = np.array(
+            [
+                [1.85, 0.14, 412.37],
+                [-0.08, 2.05, 528.91],
+                [0.00012, -0.00009, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        img_pts = [project_point(true_h, p) for p in sch_pts]
+        h_i2s, h_s2i, _ = compute_homographies(img_pts, sch_pts)  # type: ignore[arg-type]
+
+        offsets = {
+            "inner_bull": (-4.2, 5.1),
+            "triple_inner": (12.5, -8.3),
+            "triple_outer": (10.0, -6.0),
+        }
+
+        # Point on triple_inner shifts by exact triple_inner offset
+        ti_sch = (
+            SCHEMATIC_CENTER_PX[0],
+            SCHEMATIC_CENTER_PX[1] - RADII_MM["triple_inner"] * SCHEMATIC_PX_PER_MM,
+        )
+        ti_base = project_point(h_s2i, ti_sch)
+        ti_shifted = project_schematic_to_image(h_s2i, ti_sch, offsets)
+        self.assertIsNotNone(ti_base)
+        self.assertIsNotNone(ti_shifted)
+        self.assertAlmostEqual(ti_shifted[0] - ti_base[0], 12.5, places=6)  # type: ignore[index]
+        self.assertAlmostEqual(ti_shifted[1] - ti_base[1], -8.3, places=6)  # type: ignore[index]
+
+        # Point on double_outer remains unshifted
+        do_sch = (
+            SCHEMATIC_CENTER_PX[0],
+            SCHEMATIC_CENTER_PX[1] - RADII_MM["double_outer"] * SCHEMATIC_PX_PER_MM,
+        )
+        do_base = project_point(h_s2i, do_sch)
+        do_shifted = project_schematic_to_image(h_s2i, do_sch, offsets)
+        self.assertAlmostEqual(do_shifted[0], do_base[0], places=6)  # type: ignore[index]
+        self.assertAlmostEqual(do_shifted[1], do_base[1], places=6)  # type: ignore[index]
+
+        # Round-trip inversion at ring and intermediate radii
+        for r_mm in (0.0, 6.35, 50.0, 99.0, 103.0, 107.0, 135.0, 170.0):
+            probe_sch = (
+                SCHEMATIC_CENTER_PX[0] + 0.6 * r_mm * SCHEMATIC_PX_PER_MM,
+                SCHEMATIC_CENTER_PX[1] - 0.8 * r_mm * SCHEMATIC_PX_PER_MM,
+            )
+            probe_img = project_schematic_to_image(h_s2i, probe_sch, offsets)
+            self.assertIsNotNone(probe_img)
+            recovered = project_image_to_schematic(h_i2s, h_s2i, probe_img, offsets)  # type: ignore[arg-type]
+            self.assertIsNotNone(recovered)
+            self.assertAlmostEqual(recovered[0], probe_sch[0], places=5)  # type: ignore[index]
+            self.assertAlmostEqual(recovered[1], probe_sch[1], places=5)  # type: ignore[index]
+
+    def test_edit_calibration_drag_ellipses_independently(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_json = tmp_dir / "annotations.json"
+            for name in ("shot_1.png", "shot_2.png"):
+                img = np.full((800, 600, 3), 180, dtype=np.uint8)
+                cv2.imwrite(str(tmp_dir / name), img)
+
+            app = DartAnnotatorApp(inputs=[tmp_dir], output_json=out_json)
+            ann = app._current_annotation()
+            w, h = ann.image_size
+            for sx, sy in [(w * 0.45, h * 0.15), (w * 0.85, h * 0.48), (w * 0.52, h * 0.85), (w * 0.15, h * 0.52)]:
+                app._handle_left_click("left", *app.left_vp.source_to_panel(sx, sy))
+
+            # Register a hit on triple_outer and a hit on double_outer from schematic
+            to_sch = (450.0, 450.0 - RADII_MM["triple_outer"] * SCHEMATIC_PX_PER_MM)
+            do_sch = (450.0, 450.0 - RADII_MM["double_outer"] * SCHEMATIC_PX_PER_MM)
+            app._handle_left_click("right", *app.right_vp.source_to_panel(*to_sch))
+            app._handle_left_click("right", *app.right_vp.source_to_panel(*do_sch))
+            orig_to_img = ann.hits[0].image_xy
+            orig_do_img = ann.hits[1].image_xy
+
+            app._toggle_edit_homography()
+            self.assertTrue(app.edit_homography)
+
+            # Grab the triple_outer ellipse on the left panel and drag it
+            to_img = project_schematic_to_image(ann.h_schematic_to_image, to_sch, ann.ellipse_offsets)
+            self.assertIsNotNone(to_img)
+            px, py = app.left_vp.source_to_panel(*to_img)  # type: ignore[misc]
+            wx = int(round(px))
+            wy = int(round(py)) + 68  # HEADER_HEIGHT = 68
+
+            app._on_mouse(cv2.EVENT_LBUTTONDOWN, wx, wy, 0, None)
+            self.assertEqual(app.dragging_ellipse_key, "triple_outer")
+
+            app._on_mouse(cv2.EVENT_MOUSEMOVE, wx + 18, wy - 12, 0, None)
+            frame = app._render_frame()
+            self.assertEqual(frame.shape, (app.win_height, app.win_width, 3))
+            app._on_mouse(cv2.EVENT_LBUTTONUP, wx + 18, wy - 12, 0, None)
+            self.assertIsNone(app.dragging_ellipse_key)
+
+            # triple_outer moved independently; double_outer did not move
+            self.assertIn("triple_outer", ann.ellipse_offsets)
+            self.assertNotIn("double_outer", ann.ellipse_offsets)
+            self.assertNotEqual(ann.hits[0].image_xy, orig_to_img)
+            self.assertAlmostEqual(ann.hits[1].image_xy[0], orig_do_img[0], places=6)
+            self.assertAlmostEqual(ann.hits[1].image_xy[1], orig_do_img[1], places=6)
+
+            # Persisted to JSON and reloaded accurately
+            reloaded = load_annotations(out_json)
+            self.assertIn("triple_outer", reloaded[app.current_key].ellipse_offsets)
+            self.assertAlmostEqual(
+                reloaded[app.current_key].ellipse_offsets["triple_outer"][0],
+                ann.ellipse_offsets["triple_outer"][0],
+                places=6,
+            )
+
+            # Inherited when switching to shot_2
+            app._switch_image(+1)
+            ann2 = app._current_annotation()
+            self.assertEqual(ann2.ellipse_offsets, ann.ellipse_offsets)
+
+            # Resetting ellipse offsets restores original projection
+            app._switch_image(-1)
+            app._reset_ellipse_offsets()
+            self.assertEqual(app._current_annotation().ellipse_offsets, {})
+            self.assertAlmostEqual(app._current_annotation().hits[0].image_xy[0], orig_to_img[0], places=6)
+            self.assertAlmostEqual(app._current_annotation().hits[0].image_xy[1], orig_to_img[1], places=6)
 
 
 if __name__ == "__main__":
